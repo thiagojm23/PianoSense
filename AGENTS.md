@@ -40,8 +40,12 @@ Antes de adicionar ou atualizar **qualquer** biblioteca (JavaScript/TypeScript o
    - Fora de escopo no MVP: backend, banco de dados, autenticação, configuração de deploy/nuvem, integrações externas ou IA/transcrição de áudio.
 
 5. **Qualidade de código:**
-   - Vue 3 (Composition API + `<script setup lang="ts">`) + TypeScript (`strict: true`) + Vite.
-   - Garantir `vue-tsc --noEmit` e `npm run build` passando sem erros antes de concluir entregas.
+   - Vue 3 (Composition API + `<script setup lang="ts">`) + TypeScript (`strict: true`) + Vite + Tailwind CSS v4 + Vitest.
+   - Ordem obrigatória dos blocos em arquivos `.vue`: `<template>` primeiro, `<script setup lang="ts">` segundo e `<style scoped>` por último (somente quando ficar mais limpo do que classes utilitárias Tailwind).
+   - Garantir `npm test`, `vue-tsc --noEmit` e `npm run build` passando sem erros antes de concluir entregas.
+
+6. **Design-first no Paper (regra de fluxo):**
+   - Sempre que houver alteração de layout ou interface, **atualizar primeiro o arquivo `PianoSense` no Paper** (respeitando o versionamento por páginas `0.1`, `0.2`, etc. e a página global `Design System`) e somente depois replicar as mudanças no código Vue 3.
 
 ---
 
