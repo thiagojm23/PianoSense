@@ -9,12 +9,12 @@
       :ctrl-active="snapshot.ctrlActive"
       :ctrl-conflict-blocked="snapshot.ctrlConflictBlocked"
       :modifier-mode="snapshot.macroConfig.modifierMode"
+      :custom-ctrl="snapshot.macroConfig.customCtrl"
       :waiting-for-input="snapshot.waitingForInput"
       :expected-midis="snapshot.expectedMidis"
       :playing="snapshot.playing"
       :song-time="snapshot.songTime"
       :last-midi-event="snapshot.lastMidiEvent"
-      :toast="snapshot.toast"
     />
 
     <canvas
@@ -53,6 +53,7 @@ const emit = defineEmits<{
   (e: 'pointer-note-off', midi: number): void
   (e: 'hit-test', payload: { clientX: number; clientY: number; cb: (midi: number | null) => void }): void
   (e: 'toggle-play'): void
+  (e: 'toggle-audio'): void
 }>()
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
@@ -72,7 +73,7 @@ const KEYBOARD_MIDI_MAP: Record<string, number> = {
   h: 68, // G#4
   n: 69, // A4
   j: 70, // A#4
-  m: 71, // B4
+  ',': 71, // B4 (M reserved for mute/unmute shortcut)
   q: 48, // C3
   w: 50, // D3
   e: 52, // E3
@@ -139,6 +140,11 @@ function onKeyDown(event: KeyboardEvent): void {
   if (event.code === 'Space') {
     event.preventDefault()
     emit('toggle-play')
+    return
+  }
+  if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'm') {
+    event.preventDefault()
+    emit('toggle-audio')
     return
   }
   const midi = KEYBOARD_MIDI_MAP[event.key.toLowerCase()]

@@ -58,4 +58,31 @@ describe('WaitModeController', () => {
     expect(wait.getCurrentStep()?.requiredMidis).toEqual([67])
     expect(wait.evaluate(4.1)).toBe(4.0)
   })
+
+  it('clears wrong-note indicator on Note Off and resets state when disabled', () => {
+    const wait = new WaitModeController()
+    wait.setNotes([makeNote('1', 60, 0.5), makeNote('2', 64, 1.5)])
+
+    expect(wait.evaluate(0.6)).toBe(0.5)
+    expect(wait.onNoteOn(61)).toBe(false)
+    expect(wait.lastWrongMidi).toBe(61)
+
+    wait.onNoteOff(61)
+    expect(wait.lastWrongMidi).toBeNull()
+
+    wait.setEnabled(false)
+    expect(wait.waitingForInput).toBe(false)
+    expect(wait.evaluate(0.6)).toBeNull()
+  })
+
+  it('advances smoothly if required notes are already held before reaching the chord step', () => {
+    const wait = new WaitModeController()
+    wait.setNotes([makeNote('1', 60, 1.0), makeNote('2', 64, 1.0)])
+
+    wait.onNoteOn(60)
+    wait.onNoteOn(64)
+    expect(wait.evaluate(1.01)).toBeNull()
+    expect(wait.waitingForInput).toBe(false)
+    expect(wait.getCurrentStep()).toBeNull()
+  })
 })

@@ -6,13 +6,13 @@
     @close="handleCancel"
   >
     <section class="flex flex-col gap-2.5">
-      <span class="section-eyebrow">MODIFICADOR CTRL (ESCOLHA 1 DE 2)</span>
+      <span class="section-eyebrow">MODIFICADOR CTRL (PADRÃO OU PERSONALIZADO)</span>
       <div class="grid grid-cols-2 gap-3">
         <button
           type="button"
           class="modifier-card"
           :class="{ 'is-selected': draft.modifierMode === 'keys_a0_as0' }"
-          @click="draft.modifierMode = 'keys_a0_as0'"
+          @click="selectMode('keys_a0_as0')"
         >
           <span class="font-[var(--font-mono)] text-[13px] font-bold text-[var(--ps-text)]">
             A0 + A#0 (MIDI 21 + 22)
@@ -26,7 +26,7 @@
           type="button"
           class="modifier-card"
           :class="{ 'is-selected': draft.modifierMode === 'sustain_double_tap' }"
-          @click="draft.modifierMode = 'sustain_double_tap'"
+          @click="selectMode('sustain_double_tap')"
         >
           <span class="font-[var(--font-mono)] text-[13px] font-bold text-[var(--ps-text)]">
             Pedal Sustain (CC 64)
@@ -36,10 +36,23 @@
           </span>
         </button>
       </div>
+
+      <CustomCtrlSection
+        :selected="draft.modifierMode === 'custom'"
+        :custom-ctrl="draft.customCtrl"
+        :learning="ctrlLearnActive"
+        :learn-preview="ctrlLearnPreview"
+        :note-options="noteOptions"
+        @select="selectMode('custom')"
+        @update:custom-ctrl="onUpdateCustomCtrl"
+        @start-learn="startCustomLearn"
+        @commit-learn="emit('commit-ctrl-learn')"
+        @cancel-learn="emit('cancel-ctrl-learn')"
+      />
     </section>
 
     <section
-      v-if="draft.modifierMode === 'keys_a0_as0'"
+      v-if="showConflictGuard"
       class="flex items-center justify-between gap-4 px-3.5 py-3 rounded-[6px] bg-[var(--ps-surface-sub)]"
     >
       <div class="flex flex-col gap-0.5">
@@ -47,14 +60,14 @@
           Guarda de conflito MIDI (próximos 2s)
         </span>
         <span class="text-[12px] text-[var(--ps-muted)]">
-          Só bloqueia a ativação do CTRL se as teclas A0 ou A#0 aparecerem nos próximos 2 segundos da música.
+          Só bloqueia a ativação do CTRL se {{ conflictGuardKeysLabel }} aparecerem nos próximos 2 segundos da música.
         </span>
       </div>
       <AppSwitch v-model="draft.conflictGuardEnabled" label="GUARDA" accent="blue" />
     </section>
 
     <section
-      v-else
+      v-if="draft.modifierMode === 'sustain_double_tap'"
       class="flex items-center gap-6 px-3.5 py-3 rounded-[6px] bg-[var(--ps-surface-sub)]"
     >
       <label class="flex items-center gap-2 text-[12px] text-[var(--ps-muted)]">
@@ -105,7 +118,12 @@
       <AppButton label="Restaurar padrões" variant="ghost" @click="restoreDefaults" />
       <div class="flex items-center gap-2">
         <AppButton label="Cancelar" variant="console" @click="handleCancel" />
-        <AppButton label="Salvar macros" variant="primary" @click="handleSave" />
+        <AppButton
+          label="Salvar macros"
+          variant="primary"
+          :disabled="!canSave"
+          @click="handleSave"
+        />
       </div>
     </template>
   </AppModalShell>
@@ -117,10 +135,15 @@ import {
   cloneMacroConfig,
   createDefaultMacroConfig,
   detectBindingWarnings,
+  getActiveCtrlMidis,
+  isValidCustomCtrl,
+  normalizeCustomCtrl,
 } from '../../engine/MacroEngine'
-import { getAllMidiNotes } from '../../engine/pianoLayout'
+import { getAllMidiNotes, midiToNoteName } from '../../engine/pianoLayout'
 import {
   MACRO_ACTIONS,
+  type CtrlModifierMode,
+  type CustomCtrlShortcut,
   type MacroActionId,
   type MacroConfig,
   type MacroWarning,
@@ -129,6 +152,7 @@ import {
 import AppButton from '../ui/AppButton.vue'
 import AppModalShell from '../ui/AppModalShell.vue'
 import AppSwitch from '../ui/AppSwitch.vue'
+import CustomCtrlSection from './CustomCtrlSection.vue'
 import MacroActionRow from './MacroActionRow.vue'
 
 const props = defineProps<{
@@ -136,6 +160,8 @@ const props = defineProps<{
   config: MacroConfig
   songNotes: readonly SongNote[]
   midiLearnActionId: MacroActionId | null
+  ctrlLearnActive: boolean
+  ctrlLearnPreview: CustomCtrlShortcut
 }>()
 
 const emit = defineEmits<{
@@ -147,6 +173,9 @@ const emit = defineEmits<{
     onCaptured: (actionId: MacroActionId, midi: number) => void,
   ): void
   (e: 'cancel-learn'): void
+  (e: 'start-ctrl-learn', onCaptured: (shortcut: CustomCtrlShortcut) => void): void
+  (e: 'commit-ctrl-learn'): void
+  (e: 'cancel-ctrl-learn'): void
 }>()
 
 const noteOptions = getAllMidiNotes()
@@ -161,11 +190,26 @@ watch(
       draft.conflictGuardEnabled = fresh.conflictGuardEnabled
       draft.doubleTapWindowMs = fresh.doubleTapWindowMs
       draft.firstTapMaxMs = fresh.firstTapMaxMs
+      draft.customCtrl = fresh.customCtrl
       draft.bindings = { ...fresh.bindings }
     } else {
       emit('cancel-learn')
+      emit('cancel-ctrl-learn')
     }
   },
+)
+
+const activeCtrlMidis = computed(() => getActiveCtrlMidis(draft))
+const showConflictGuard = computed(() => activeCtrlMidis.value.length > 0)
+
+const conflictGuardKeysLabel = computed(() => {
+  const names = activeCtrlMidis.value.map((m) => midiToNoteName(m))
+  if (names.length === 1) return `a tecla ${names[0]}`
+  return `as teclas ${names.join(' ou ')}`
+})
+
+const canSave = computed(() =>
+  draft.modifierMode === 'custom' ? isValidCustomCtrl(draft.customCtrl) : true,
 )
 
 const warnings = computed(() => detectBindingWarnings(draft, props.songNotes))
@@ -178,6 +222,26 @@ const warningByAction = computed(() => {
   }
   return map
 })
+
+function selectMode(mode: CtrlModifierMode): void {
+  if (mode !== 'custom' && props.ctrlLearnActive) {
+    emit('cancel-ctrl-learn')
+  }
+  draft.modifierMode = mode
+}
+
+function onUpdateCustomCtrl(next: CustomCtrlShortcut): void {
+  draft.modifierMode = 'custom'
+  draft.customCtrl = normalizeCustomCtrl(next)
+}
+
+function startCustomLearn(): void {
+  draft.modifierMode = 'custom'
+  emit('start-ctrl-learn', (captured) => {
+    draft.modifierMode = 'custom'
+    draft.customCtrl = normalizeCustomCtrl(captured)
+  })
+}
 
 function onCaptured(actionId: MacroActionId, midi: number): void {
   draft.bindings[actionId] = midi
@@ -195,21 +259,27 @@ function clearBinding(actionId: MacroActionId): void {
 }
 
 function restoreDefaults(): void {
+  emit('cancel-learn')
+  emit('cancel-ctrl-learn')
   const defaults = createDefaultMacroConfig()
   draft.modifierMode = defaults.modifierMode
   draft.conflictGuardEnabled = defaults.conflictGuardEnabled
   draft.doubleTapWindowMs = defaults.doubleTapWindowMs
   draft.firstTapMaxMs = defaults.firstTapMaxMs
+  draft.customCtrl = defaults.customCtrl
   draft.bindings = { ...defaults.bindings }
 }
 
 function handleCancel(): void {
   emit('cancel-learn')
+  emit('cancel-ctrl-learn')
   emit('close')
 }
 
 function handleSave(): void {
+  if (!canSave.value) return
   emit('cancel-learn')
+  emit('cancel-ctrl-learn')
   emit('save', cloneMacroConfig(draft))
   emit('close')
 }

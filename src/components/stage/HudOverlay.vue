@@ -13,14 +13,6 @@
         meta="Pressione Espaço ou toque uma tecla para começar"
         accent="blue"
       />
-      <Transition name="toast-fade">
-        <AppStatusLed
-          v-if="toast"
-          :key="toast.id"
-          :label="toast.message"
-          :accent="toast.accent"
-        />
-      </Transition>
     </div>
 
     <div class="flex items-center justify-center">
@@ -51,24 +43,32 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { formatCustomCtrlLabel } from '../../engine/MacroEngine'
 import { midiToNoteName } from '../../engine/pianoLayout'
-import type { CtrlModifierMode, MacroToast, MidiEventLog } from '../../types/midi'
+import type {
+  CtrlModifierMode,
+  CustomCtrlShortcut,
+  MidiEventLog,
+} from '../../types/midi'
 import AppStatusLed from '../ui/AppStatusLed.vue'
 
 const props = defineProps<{
   ctrlActive: boolean
   ctrlConflictBlocked: boolean
   modifierMode: CtrlModifierMode
+  customCtrl: CustomCtrlShortcut
   waitingForInput: boolean
   expectedMidis: number[]
   playing: boolean
   songTime: number
   lastMidiEvent: MidiEventLog | null
-  toast: MacroToast | null
 }>()
 
 const ctrlMeta = computed(() => {
-  if (props.ctrlConflictBlocked) return 'A0 ou A#0 nos próximos 2s da música'
+  if (props.ctrlConflictBlocked) return 'Tecla CTRL nos próximos 2s da música'
+  if (props.modifierMode === 'custom') {
+    return `${formatCustomCtrlLabel(props.customCtrl)} · Atalhos ativos`
+  }
   return props.modifierMode === 'keys_a0_as0'
     ? 'A0 + A#0 · Atalhos ativos'
     : 'Pedal CC 64 · Atalhos ativos'
@@ -91,16 +91,5 @@ const expectedLabel = computed(() =>
   align-items: center;
   gap: 12px;
   padding: 14px 20px;
-}
-
-.toast-fade-enter-active,
-.toast-fade-leave-active {
-  transition: opacity 0.2s ease, transform 0.2s ease;
-}
-
-.toast-fade-enter-from,
-.toast-fade-leave-to {
-  opacity: 0;
-  transform: translateY(-4px);
 }
 </style>

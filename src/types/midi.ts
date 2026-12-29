@@ -4,7 +4,12 @@ export type PlaybackRate = 0.5 | 0.75 | 1 | 1.5
 
 export type HandTrack = 'left' | 'right'
 
-export type CtrlModifierMode = 'keys_a0_as0' | 'sustain_double_tap'
+export type CtrlModifierMode = 'keys_a0_as0' | 'sustain_double_tap' | 'custom'
+
+export interface CustomCtrlShortcut {
+  requireSustain: boolean
+  midis: number[]
+}
 
 export type MacroActionId =
   | 'togglePlayPause'
@@ -41,6 +46,7 @@ export interface MacroConfig {
   conflictGuardEnabled: boolean
   doubleTapWindowMs: number
   firstTapMaxMs: number
+  customCtrl: CustomCtrlShortcut
   bindings: Record<MacroActionId, number | null>
 }
 
@@ -49,6 +55,10 @@ export const DEFAULT_MACRO_CONFIG: MacroConfig = {
   conflictGuardEnabled: true,
   doubleTapWindowMs: 400,
   firstTapMaxMs: 300,
+  customCtrl: {
+    requireSustain: true,
+    midis: [24], // C1 (Sustain + C1 = 2 inputs)
+  },
   bindings: {
     togglePlayPause: 108, // C8
     seekBack5: 84, // C6
@@ -149,12 +159,6 @@ export interface MidiEventLog {
   source: 'hardware' | 'emulator'
 }
 
-export interface MacroToast {
-  id: number
-  message: string
-  accent: 'red' | 'blue'
-}
-
 export interface PlaybackSnapshot {
   midiSupported: boolean
   midiAccessError: string | null
@@ -189,5 +193,6 @@ export interface PlaybackSnapshot {
   ctrlConflictBlocked: boolean
   macroConfig: MacroConfig
   midiLearnActionId: MacroActionId | null
-  toast: MacroToast | null
+  ctrlLearnActive: boolean
+  ctrlLearnPreview: CustomCtrlShortcut
 }

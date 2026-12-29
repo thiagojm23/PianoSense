@@ -22,7 +22,7 @@
       </span>
       <div class="flex flex-wrap items-center gap-1.5">
         <AppButton
-          :label="ctrlActive ? 'Soltar CTRL' : 'Segurar CTRL (A0+A#0)'"
+          :label="ctrlActive ? 'Soltar CTRL' : `Segurar CTRL (${ctrlShortcutLabel})`"
           variant="console"
           size="sm"
           :active="ctrlActive"
@@ -83,6 +83,7 @@ defineProps<{
   open: boolean
   deviceName: string | null
   ctrlActive: boolean
+  ctrlShortcutLabel: string
   sustainPressed: boolean
   logs: MidiEventLog[]
 }>()

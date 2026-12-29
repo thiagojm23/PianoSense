@@ -1,12 +1,13 @@
 import {
   DEFAULT_MACRO_CONFIG,
   MACRO_ACTIONS,
+  type CustomCtrlShortcut,
   type MacroActionId,
   type MacroConfig,
   type MacroWarning,
   type SongNote,
 } from '../types/midi'
-import { midiToNoteName } from './pianoLayout'
+import { MIDI_MAX, MIDI_MIN, midiToNoteName } from './pianoLayout'
 
 export const CTRL_KEY_A0 = 21
 export const CTRL_KEY_AS0 = 22
@@ -21,12 +22,59 @@ export interface MacroProcessResult {
   conflictBlocked: boolean
 }
 
+export function normalizeCustomCtrl(custom: CustomCtrlShortcut): CustomCtrlShortcut {
+  const unique = Array.from(
+    new Set(
+      custom.midis.filter(
+        (m) => typeof m === 'number' && Number.isInteger(m) && m >= MIDI_MIN && m <= MIDI_MAX,
+      ),
+    ),
+  ).sort((a, b) => a - b)
+
+  return {
+    requireSustain: Boolean(custom.requireSustain),
+    midis: unique,
+  }
+}
+
+export function countCustomCtrlInputs(custom: CustomCtrlShortcut): number {
+  const normalized = normalizeCustomCtrl(custom)
+  return (normalized.requireSustain ? 1 : 0) + normalized.midis.length
+}
+
+export function isValidCustomCtrl(custom: CustomCtrlShortcut): boolean {
+  return countCustomCtrlInputs(custom) >= 2
+}
+
+export function formatCustomCtrlLabel(custom: CustomCtrlShortcut, withMidiNumbers = false): string {
+  const normalized = normalizeCustomCtrl(custom)
+  const parts: string[] = []
+  if (normalized.requireSustain) {
+    parts.push(withMidiNumbers ? 'Sustain (CC 64)' : 'Sustain')
+  }
+  for (const midi of normalized.midis) {
+    parts.push(withMidiNumbers ? `${midiToNoteName(midi)} (${midi})` : midiToNoteName(midi))
+  }
+  return parts.length > 0 ? parts.join(' + ') : 'Não definido'
+}
+
+export function getActiveCtrlMidis(config: MacroConfig): number[] {
+  if (config.modifierMode === 'keys_a0_as0') {
+    return [CTRL_KEY_A0, CTRL_KEY_AS0]
+  }
+  if (config.modifierMode === 'custom') {
+    return normalizeCustomCtrl(config.customCtrl).midis
+  }
+  return []
+}
+
 export function cloneMacroConfig(config: MacroConfig): MacroConfig {
   return {
     modifierMode: config.modifierMode,
     conflictGuardEnabled: config.conflictGuardEnabled,
     doubleTapWindowMs: config.doubleTapWindowMs,
     firstTapMaxMs: config.firstTapMaxMs,
+    customCtrl: normalizeCustomCtrl(config.customCtrl),
     bindings: { ...config.bindings },
   }
 }
@@ -38,6 +86,7 @@ export function createDefaultMacroConfig(): MacroConfig {
 export class MacroEngine {
   private config: MacroConfig
   private heldKeys = new Set<number>()
+  private sustainHeld = false
   private sustainFsm: SustainFsmState = 'IDLE'
   private firstDownTimestampMs = 0
   private firstUpTimestampMs = 0
@@ -79,40 +128,25 @@ export class MacroEngine {
     const prevCtrl = this.ctrlActive
     this.heldKeys.add(midi)
 
-    // Mode 1: A0 + A#0 modifier chord
+    // Mode 1: Preset A0 + A#0 modifier chord
     if (
       this.config.modifierMode === 'keys_a0_as0' &&
       (midi === CTRL_KEY_A0 || midi === CTRL_KEY_AS0)
     ) {
-      const bothHeld = this.heldKeys.has(CTRL_KEY_A0) && this.heldKeys.has(CTRL_KEY_AS0)
-      if (bothHeld && !this.ctrlActive) {
-        if (this.config.conflictGuardEnabled && hasSongNoteNear(songNotes, [CTRL_KEY_A0, CTRL_KEY_AS0], songTime)) {
-          this.conflictBlocked = true
-          return {
-            consumed: false,
-            triggeredAction: null,
-            ctrlActiveChanged: false,
-            conflictBlocked: true,
-          }
-        }
-        this.conflictBlocked = false
-        this.ctrlActive = true
-        return {
-          consumed: true,
-          triggeredAction: null,
-          ctrlActiveChanged: prevCtrl !== this.ctrlActive,
-          conflictBlocked: false,
-        }
-      }
+      return this.tryActivateKeyCombo([CTRL_KEY_A0, CTRL_KEY_AS0], false, songTime, songNotes, prevCtrl)
+    }
 
-      // If one of the CTRL keys is already active in CTRL mode, consume it cleanly
-      if (this.ctrlActive) {
-        return {
-          consumed: true,
-          triggeredAction: null,
-          ctrlActiveChanged: false,
-          conflictBlocked: false,
-        }
+    // Mode 3: User-defined Custom CTRL shortcut (2+ keys, or Sustain + 1+ key)
+    if (this.config.modifierMode === 'custom') {
+      const custom = this.config.customCtrl
+      if (isValidCustomCtrl(custom) && custom.midis.includes(midi)) {
+        return this.tryActivateKeyCombo(
+          custom.midis,
+          custom.requireSustain,
+          songTime,
+          songNotes,
+          prevCtrl,
+        )
       }
     }
 
@@ -152,8 +186,21 @@ export class MacroEngine {
       this.config.modifierMode === 'keys_a0_as0' &&
       (midi === CTRL_KEY_A0 || midi === CTRL_KEY_AS0)
     ) {
-      const stillBoth = this.heldKeys.has(CTRL_KEY_A0) && this.heldKeys.has(CTRL_KEY_AS0)
-      if (!stillBoth) {
+      const stillHeld = this.heldKeys.has(CTRL_KEY_A0) && this.heldKeys.has(CTRL_KEY_AS0)
+      if (!stillHeld) {
+        this.ctrlActive = false
+        this.conflictBlocked = false
+      }
+      return {
+        consumed: prevCtrl,
+        triggeredAction: null,
+        ctrlActiveChanged: prevCtrl !== this.ctrlActive,
+        conflictBlocked: false,
+      }
+    }
+
+    if (this.config.modifierMode === 'custom' && this.config.customCtrl.midis.includes(midi)) {
+      if (!this.isComboHeld(this.config.customCtrl.midis, this.config.customCtrl.requireSustain)) {
         this.ctrlActive = false
         this.conflictBlocked = false
       }
@@ -183,15 +230,46 @@ export class MacroEngine {
   }
 
   /**
-   * Explicit Sustain Pedal (CC 64) double-tap state machine:
-   * IDLE -> FIRST_DOWN -> WAIT_SECOND_DOWN -> CTRL_ACTIVE
+   * Handles Sustain Pedal (CC 64) for both:
+   * - sustain_double_tap FSM: IDLE -> FIRST_DOWN -> WAIT_SECOND_DOWN -> CTRL_ACTIVE
+   * - custom CTRL mode when customCtrl.requireSustain is true
    */
-  public processSustain(pressed: boolean, nowMs: number): MacroProcessResult {
-    if (this.config.modifierMode !== 'sustain_double_tap') {
+  public processSustain(
+    pressed: boolean,
+    nowMs: number,
+    songTime = 0,
+    songNotes: readonly SongNote[] = [],
+  ): MacroProcessResult {
+    const prevCtrl = this.ctrlActive
+    this.sustainHeld = pressed
+
+    if (this.config.modifierMode === 'custom') {
+      const custom = this.config.customCtrl
+      if (!custom.requireSustain || !isValidCustomCtrl(custom)) {
+        return { consumed: false, triggeredAction: null, ctrlActiveChanged: false, conflictBlocked: false }
+      }
+
+      if (pressed) {
+        return this.tryActivateKeyCombo(custom.midis, true, songTime, songNotes, prevCtrl)
+      }
+
+      if (this.ctrlActive) {
+        this.ctrlActive = false
+        this.conflictBlocked = false
+        return {
+          consumed: true,
+          triggeredAction: null,
+          ctrlActiveChanged: true,
+          conflictBlocked: false,
+        }
+      }
+
       return { consumed: false, triggeredAction: null, ctrlActiveChanged: false, conflictBlocked: false }
     }
 
-    const prevCtrl = this.ctrlActive
+    if (this.config.modifierMode !== 'sustain_double_tap') {
+      return { consumed: false, triggeredAction: null, ctrlActiveChanged: false, conflictBlocked: false }
+    }
 
     if (pressed) {
       if (this.sustainFsm === 'WAIT_SECOND_DOWN') {
@@ -236,9 +314,64 @@ export class MacroEngine {
 
   public reset(): void {
     this.heldKeys.clear()
+    this.sustainHeld = false
     this.ctrlActive = false
     this.conflictBlocked = false
     this.sustainFsm = 'IDLE'
+  }
+
+  private isComboHeld(requiredMidis: readonly number[], requireSustain: boolean): boolean {
+    if (requireSustain && !this.sustainHeld) return false
+    return requiredMidis.every((m) => this.heldKeys.has(m))
+  }
+
+  private tryActivateKeyCombo(
+    requiredMidis: readonly number[],
+    requireSustain: boolean,
+    songTime: number,
+    songNotes: readonly SongNote[],
+    prevCtrl: boolean,
+  ): MacroProcessResult {
+    const comboHeld = this.isComboHeld(requiredMidis, requireSustain)
+    if (comboHeld && !this.ctrlActive) {
+      if (
+        this.config.conflictGuardEnabled &&
+        requiredMidis.length > 0 &&
+        hasSongNoteNear(songNotes, requiredMidis, songTime)
+      ) {
+        this.conflictBlocked = true
+        return {
+          consumed: false,
+          triggeredAction: null,
+          ctrlActiveChanged: false,
+          conflictBlocked: true,
+        }
+      }
+      this.conflictBlocked = false
+      this.ctrlActive = true
+      return {
+        consumed: true,
+        triggeredAction: null,
+        ctrlActiveChanged: prevCtrl !== this.ctrlActive,
+        conflictBlocked: false,
+      }
+    }
+
+    if (this.ctrlActive) {
+      return {
+        consumed: true,
+        triggeredAction: null,
+        ctrlActiveChanged: false,
+        conflictBlocked: false,
+      }
+    }
+
+    return {
+      consumed: false,
+      triggeredAction: null,
+      ctrlActiveChanged: false,
+      conflictBlocked: false,
+    }
   }
 
   private findActionByMidi(midi: number): MacroActionId | null {
@@ -275,6 +408,7 @@ export function detectBindingWarnings(
   const warnings: MacroWarning[] = []
   const seen = new Map<number, MacroActionId[]>()
   const noteFreq = new Map<number, number>()
+  const reservedCtrlMidis = new Set(getActiveCtrlMidis(config))
 
   for (const n of songNotes) {
     noteFreq.set(n.midi, (noteFreq.get(n.midi) ?? 0) + 1)
@@ -287,10 +421,7 @@ export function detectBindingWarnings(
     list.push(action.id)
     seen.set(midi, list)
 
-    if (
-      config.modifierMode === 'keys_a0_as0' &&
-      (midi === CTRL_KEY_A0 || midi === CTRL_KEY_AS0)
-    ) {
+    if (reservedCtrlMidis.has(midi)) {
       warnings.push({
         actionId: action.id,
         severity: 'error',

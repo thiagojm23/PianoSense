@@ -139,6 +139,7 @@
         variant="ghost"
         size="sm"
         :icon="audioEnabled ? 'volume_up' : 'volume_off'"
+        title="Mutar / Desmutar som (M)"
         @click="emit('toggle-audio')"
       />
 

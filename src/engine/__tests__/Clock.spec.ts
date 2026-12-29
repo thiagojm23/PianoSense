@@ -62,4 +62,30 @@ describe('Clock', () => {
     expect(clock.seekBy(-5)).toBe(25)
     expect(clock.seekBy(10)).toBe(30)
   })
+
+  it('auto-pauses at duration end and protects against tab-hidden time jumps', () => {
+    let now = 1.0
+    const clock = new Clock({
+      getAudioTime: () => now,
+      getPerformanceTime: () => now,
+    })
+    clock.setDuration(1.0)
+    clock.setPlaying(true)
+    clock.tick(now)
+
+    // Hide tab for 30 seconds -> returning must reset anchor with 0 jump
+    clock.onVisibilityHidden()
+    now = 31.0
+    clock.resetAnchor(now)
+    clock.tick(now)
+    expect(clock.songTime).toBe(0)
+
+    // Advance in 50ms steps until end of song
+    for (let i = 0; i < 25; i++) {
+      now += 0.05
+      clock.tick(now)
+    }
+    expect(clock.songTime).toBe(1.0)
+    expect(clock.playing).toBe(false)
+  })
 })

@@ -1,8 +1,8 @@
 import type {
+  CustomCtrlShortcut,
   HandTrack,
   MacroActionId,
   MacroConfig,
-  MacroToast,
   MidiEventLog,
   ParsedMidiEvent,
   PlaybackRate,
@@ -13,7 +13,13 @@ import type {
 } from '../types/midi'
 import { AudioPreviewEngine } from './AudioPreviewEngine'
 import { Clock } from './Clock'
-import { MacroEngine, cloneMacroConfig } from './MacroEngine'
+import {
+  MacroEngine,
+  cloneMacroConfig,
+  countCustomCtrlInputs,
+  isValidCustomCtrl,
+  normalizeCustomCtrl,
+} from './MacroEngine'
 import { createDemoSong, parseMidiFile } from './MidiFileLoader'
 import { MidiInputService } from './MidiInputService'
 import { PianoCanvasRenderer } from './PianoCanvasRenderer'
@@ -37,11 +43,13 @@ export class PlaybackController {
   private theme: ThemeMode = 'dark'
   private rafId: number | null = null
   private lastEmitMs = 0
-  private toastSeq = 1
-  private currentToast: MacroToast | null = null
-  private toastExpiresAtMs = 0
   private midiLearnActionId: MacroActionId | null = null
   private midiLearnCallback: ((actionId: MacroActionId, midi: number) => void) | null = null
+  private ctrlLearnActive = false
+  private ctrlLearnHeldMidis = new Set<number>()
+  private ctrlLearnSustainHeld = false
+  private ctrlLearnPeak: CustomCtrlShortcut = { requireSustain: false, midis: [] }
+  private ctrlLearnCallback: ((shortcut: CustomCtrlShortcut) => void) | null = null
   private onSnapshot: SnapshotListener
   private onConfigChange?: (config: MacroConfig) => void
 
@@ -170,7 +178,6 @@ export class PlaybackController {
     this.clock.seekTo(0)
     this.clock.setPlaying(false)
     this.waitMode.syncToTime(0)
-    this.pushToast(`Carregado: ${parsed.name}`, 'blue')
     this.emitSnapshot(true)
   }
 
@@ -181,7 +188,6 @@ export class PlaybackController {
     this.clock.seekTo(0)
     this.clock.setPlaying(false)
     this.waitMode.syncToTime(0)
-    this.pushToast('Demo carregada', 'blue')
     this.emitSnapshot(true)
   }
 
@@ -201,7 +207,6 @@ export class PlaybackController {
     const clean = cloneMacroConfig(config)
     this.macroEngine.setConfig(clean)
     this.onConfigChange?.(clean)
-    this.pushToast('Macros salvas', 'red')
     this.emitSnapshot(true)
   }
 
@@ -209,6 +214,7 @@ export class PlaybackController {
     actionId: MacroActionId,
     onCaptured: (actionId: MacroActionId, midi: number) => void,
   ): void {
+    this.cancelCtrlLearn()
     this.midiLearnActionId = actionId
     this.midiLearnCallback = onCaptured
     this.emitSnapshot(true)
@@ -218,6 +224,40 @@ export class PlaybackController {
     this.midiLearnActionId = null
     this.midiLearnCallback = null
     this.emitSnapshot(true)
+  }
+
+  public startCtrlLearn(onCaptured: (shortcut: CustomCtrlShortcut) => void): void {
+    this.cancelMidiLearn()
+    this.ctrlLearnActive = true
+    this.ctrlLearnHeldMidis.clear()
+    this.ctrlLearnSustainHeld = this.midiService.sustainPressed
+    this.ctrlLearnPeak = { requireSustain: this.ctrlLearnSustainHeld, midis: [] }
+    this.ctrlLearnCallback = onCaptured
+    this.emitSnapshot(true)
+  }
+
+  public commitCtrlLearn(): void {
+    if (!this.ctrlLearnActive) return
+    const candidate = normalizeCustomCtrl(this.ctrlLearnPeak)
+    if (!isValidCustomCtrl(candidate)) return
+    const cb = this.ctrlLearnCallback
+    this.resetCtrlLearnState()
+    cb?.(candidate)
+    this.emitSnapshot(true)
+  }
+
+  public cancelCtrlLearn(): void {
+    if (!this.ctrlLearnActive) return
+    this.resetCtrlLearnState()
+    this.emitSnapshot(true)
+  }
+
+  private resetCtrlLearnState(): void {
+    this.ctrlLearnActive = false
+    this.ctrlLearnHeldMidis.clear()
+    this.ctrlLearnSustainHeld = false
+    this.ctrlLearnPeak = { requireSustain: false, midis: [] }
+    this.ctrlLearnCallback = null
   }
 
   public hitTestKey(clientX: number, clientY: number): number | null {
@@ -238,7 +278,27 @@ export class PlaybackController {
   }
 
   public simulateToggleCtrlChord(): void {
+    const cfg = this.macroEngine.getConfig()
     const active = this.macroEngine.ctrlActive
+    if (cfg.modifierMode === 'custom' && isValidCustomCtrl(cfg.customCtrl)) {
+      if (active) {
+        for (const midi of cfg.customCtrl.midis) {
+          this.simulateNoteOff(midi)
+        }
+        if (cfg.customCtrl.requireSustain) {
+          this.simulateSustain(false)
+        }
+      } else {
+        if (cfg.customCtrl.requireSustain) {
+          this.simulateSustain(true)
+        }
+        for (const midi of cfg.customCtrl.midis) {
+          this.simulateNoteOn(midi, 96)
+        }
+      }
+      return
+    }
+
     if (active) {
       this.simulateNoteOff(21)
       this.simulateNoteOff(22)
@@ -291,6 +351,44 @@ export class PlaybackController {
   }
 
   private handleMidiEvent(event: ParsedMidiEvent, _log: MidiEventLog): void {
+    // Custom CTRL multi-input MIDI Learn capture (2+ keys, or Sustain + 1+ key)
+    if (this.ctrlLearnActive) {
+      if (event.kind === 'noteon') {
+        this.ctrlLearnHeldMidis.add(event.midi)
+        this.updateCtrlLearnPeak()
+        this.emitSnapshot(true)
+        return
+      }
+      if (event.kind === 'noteoff') {
+        this.ctrlLearnHeldMidis.delete(event.midi)
+        if (
+          this.ctrlLearnHeldMidis.size === 0 &&
+          !this.ctrlLearnSustainHeld &&
+          isValidCustomCtrl(this.ctrlLearnPeak)
+        ) {
+          this.commitCtrlLearn()
+          return
+        }
+        this.emitSnapshot(true)
+        return
+      }
+      if (event.kind === 'cc' && event.controller === 64) {
+        this.ctrlLearnSustainHeld = event.value >= 64
+        if (this.ctrlLearnSustainHeld) {
+          this.updateCtrlLearnPeak()
+        } else if (
+          this.ctrlLearnHeldMidis.size === 0 &&
+          isValidCustomCtrl(this.ctrlLearnPeak)
+        ) {
+          this.commitCtrlLearn()
+          return
+        }
+        this.emitSnapshot(true)
+        return
+      }
+      return
+    }
+
     if (event.kind === 'noteon') {
       // Intercept during MIDI Learn capture
       if (this.midiLearnActionId) {
@@ -309,10 +407,6 @@ export class PlaybackController {
         this.activeNotes,
       )
 
-      if (macroRes.conflictBlocked) {
-        this.pushToast('CTRL bloqueado (A0/A#0 nos próximos 2s)', 'blue')
-      }
-
       if (macroRes.triggeredAction) {
         this.executeMacroAction(macroRes.triggeredAction)
       }
@@ -324,6 +418,7 @@ export class PlaybackController {
 
       if (!this.clock.playing && this.clock.songTime === 0 && this.clock.enabled) {
         this.clock.setPlaying(true)
+        this.waitMode.evaluate(this.clock.songTime)
       }
 
       const hand: HandTrack = event.midi < 60 ? 'left' : 'right'
@@ -349,11 +444,23 @@ export class PlaybackController {
 
     if (event.kind === 'cc' && event.controller === 64) {
       const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
-      const res = this.macroEngine.processSustain(event.value >= 64, nowMs)
-      if (res.ctrlActiveChanged) {
-        this.pushToast(this.macroEngine.ctrlActive ? 'CTRL ATIVO (Pedal)' : 'CTRL Desativado', 'red')
-      }
+      this.macroEngine.processSustain(
+        event.value >= 64,
+        nowMs,
+        this.clock.songTime,
+        this.activeNotes,
+      )
       this.emitSnapshot(true)
+    }
+  }
+
+  private updateCtrlLearnPeak(): void {
+    const current: CustomCtrlShortcut = normalizeCustomCtrl({
+      requireSustain: this.ctrlLearnSustainHeld,
+      midis: Array.from(this.ctrlLearnHeldMidis),
+    })
+    if (countCustomCtrlInputs(current) >= countCustomCtrlInputs(this.ctrlLearnPeak)) {
+      this.ctrlLearnPeak = current
     }
   }
 
@@ -361,57 +468,37 @@ export class PlaybackController {
     switch (action) {
       case 'togglePlayPause':
         this.togglePlayPause()
-        this.pushToast(this.clock.playing ? 'Tocando' : 'Pausado', 'red')
         break
       case 'seekBack5':
         this.seekBy(-5)
-        this.pushToast('-5s', 'red')
         break
       case 'seekBack10':
         this.seekBy(-10)
-        this.pushToast('-10s', 'red')
         break
       case 'seekForward5':
         this.seekBy(5)
-        this.pushToast('+5s', 'red')
         break
       case 'seekForward10':
         this.seekBy(10)
-        this.pushToast('+10s', 'red')
         break
       case 'speed_0_5':
         this.setPlaybackRate(0.5)
-        this.pushToast('0.5x', 'blue')
         break
       case 'speed_0_75':
         this.setPlaybackRate(0.75)
-        this.pushToast('0.75x', 'blue')
         break
       case 'speed_1_0':
         this.setPlaybackRate(1)
-        this.pushToast('1x', 'blue')
         break
       case 'speed_1_5':
         this.setPlaybackRate(1.5)
-        this.pushToast('1.5x', 'blue')
         break
     }
-  }
-
-  private pushToast(message: string, accent: 'red' | 'blue'): void {
-    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
-    this.currentToast = { id: this.toastSeq++, message, accent }
-    this.toastExpiresAtMs = nowMs + 1600
   }
 
   private startLoop(): void {
     const frame = () => {
       const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
-
-      if (this.currentToast && nowMs >= this.toastExpiresAtMs) {
-        this.currentToast = null
-        this.emitSnapshot(true)
-      }
 
       const lockedTime = this.clock.playing ? this.waitMode.evaluate(this.clock.songTime) : null
       if (lockedTime !== null) {
@@ -483,7 +570,8 @@ export class PlaybackController {
       ctrlConflictBlocked: this.macroEngine.conflictBlocked,
       macroConfig: this.macroEngine.getConfig(),
       midiLearnActionId: this.midiLearnActionId,
-      toast: this.currentToast,
+      ctrlLearnActive: this.ctrlLearnActive,
+      ctrlLearnPreview: normalizeCustomCtrl(this.ctrlLearnPeak),
     })
   }
 }

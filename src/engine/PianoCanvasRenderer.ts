@@ -5,7 +5,7 @@ import {
   type SongNote,
   type ThemeMode,
 } from '../types/midi'
-import { CTRL_KEY_A0, CTRL_KEY_AS0 } from './MacroEngine'
+import { getActiveCtrlMidis } from './MacroEngine'
 import {
   KEYBOARD_HEIGHT,
   buildKeyboardLayout,
@@ -306,12 +306,14 @@ export class PianoCanvasRenderer {
       }
     }
 
+    const ctrlMidiSet = new Set(getActiveCtrlMidis(state.macroConfig))
+
     // 7. Draw 52 White Keys (colored only when pressed by the user)
     for (const key of this.keys) {
       if (key.isBlack) continue
 
       const activeHand = pressedHandByMidi.get(key.midi)
-      const isCtrlKey = state.macroConfig.modifierMode === 'keys_a0_as0' && key.midi === CTRL_KEY_A0
+      const isCtrlKey = ctrlMidiSet.has(key.midi)
       const isWrong = state.lastWrongMidi === key.midi
 
       let fill: string = p.whiteKey
@@ -379,7 +381,7 @@ export class PianoCanvasRenderer {
       if (!key.isBlack) continue
 
       const activeHand = pressedHandByMidi.get(key.midi)
-      const isCtrlBlack = state.macroConfig.modifierMode === 'keys_a0_as0' && key.midi === CTRL_KEY_AS0
+      const isCtrlBlack = ctrlMidiSet.has(key.midi)
       const isWrong = state.lastWrongMidi === key.midi
 
       let outerFill: string = p.blackKeyOuter

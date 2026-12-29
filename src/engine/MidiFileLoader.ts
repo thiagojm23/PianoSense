@@ -3,7 +3,7 @@ import type { ChordStep, HandTrack, SongData, SongNote, SongTrackInfo } from '..
 
 export const CHORD_WINDOW_SECONDS = 0.035
 
-function inferHandFromTrack(name: string, avgMidi: number, index: number, totalTracks: number): HandTrack {
+function inferExplicitHandFromName(name: string): HandTrack | null {
   const lower = name.toLowerCase()
   if (lower.includes('left') || lower.includes('bass') || lower.includes('esq') || lower.includes('lh')) {
     return 'left'
@@ -11,6 +11,12 @@ function inferHandFromTrack(name: string, avgMidi: number, index: number, totalT
   if (lower.includes('right') || lower.includes('melod') || lower.includes('dir') || lower.includes('rh')) {
     return 'right'
   }
+  return null
+}
+
+function inferHandFromTrack(name: string, avgMidi: number, index: number, totalTracks: number): HandTrack {
+  const explicit = inferExplicitHandFromName(name)
+  if (explicit) return explicit
   if (totalTracks >= 2 && avgMidi < 60) return 'left'
   if (totalTracks >= 2 && avgMidi >= 60) return 'right'
   return index === 0 ? 'right' : 'left'
@@ -24,33 +30,97 @@ export async function parseMidiFile(file: File): Promise<SongData> {
   const notes: SongNote[] = []
   const nonEmptyTracks = midi.tracks.filter((t) => t.notes.length > 0)
 
-  nonEmptyTracks.forEach((track, idx) => {
-    const sum = track.notes.reduce((acc, n) => acc + n.midi, 0)
-    const avgMidi = track.notes.length > 0 ? sum / track.notes.length : 60
-    const hand = inferHandFromTrack(track.name || '', avgMidi, idx, nonEmptyTracks.length)
+  if (nonEmptyTracks.length === 1) {
+    const singleTrack = nonEmptyTracks[0]!
+    const leftNotes = singleTrack.notes.filter((n) => n.midi < 60)
+    const rightNotes = singleTrack.notes.filter((n) => n.midi >= 60)
 
-    tracks.push({
-      index: idx,
-      name: track.name || (hand === 'left' ? 'Mão Esquerda' : 'Mão Direita'),
-      hand,
-      noteCount: track.notes.length,
-      enabled: true,
+    let nextIdx = 0
+    if (leftNotes.length > 0) {
+      const idx = nextIdx++
+      tracks.push({
+        index: idx,
+        name: 'Mão Esquerda',
+        hand: 'left',
+        noteCount: leftNotes.length,
+        enabled: true,
+      })
+      leftNotes.forEach((n, noteIdx) => {
+        notes.push({
+          id: `${idx}-${noteIdx}-${n.midi}-${Math.round(n.time * 1000)}`,
+          midi: n.midi,
+          time: n.time,
+          duration: Math.max(0.08, n.duration),
+          velocity: Math.round(n.velocity * 127),
+          trackIndex: idx,
+          hand: 'left',
+        })
+      })
+    }
+
+    if (rightNotes.length > 0) {
+      const idx = nextIdx++
+      tracks.push({
+        index: idx,
+        name: 'Mão Direita',
+        hand: 'right',
+        noteCount: rightNotes.length,
+        enabled: true,
+      })
+      rightNotes.forEach((n, noteIdx) => {
+        notes.push({
+          id: `${idx}-${noteIdx}-${n.midi}-${Math.round(n.time * 1000)}`,
+          midi: n.midi,
+          time: n.time,
+          duration: Math.max(0.08, n.duration),
+          velocity: Math.round(n.velocity * 127),
+          trackIndex: idx,
+          hand: 'right',
+        })
+      })
+    }
+  } else {
+    const avgMidis = nonEmptyTracks.map((track) => {
+      const sum = track.notes.reduce((acc, n) => acc + n.midi, 0)
+      return track.notes.length > 0 ? sum / track.notes.length : 60
     })
 
-    track.notes.forEach((n, noteIdx) => {
-      // Split single-track MIDI files automatically around middle C (60)
-      const noteHand: HandTrack = nonEmptyTracks.length === 1 ? (n.midi < 60 ? 'left' : 'right') : hand
-      notes.push({
-        id: `${idx}-${noteIdx}-${n.midi}-${Math.round(n.time * 1000)}`,
-        midi: n.midi,
-        time: n.time,
-        duration: Math.max(0.08, n.duration),
-        velocity: Math.round(n.velocity * 127),
-        trackIndex: idx,
-        hand: noteHand,
+    // For standard 2-track piano files without explicit hand labels, assign lower avg pitch to left and higher to right
+    const twoTrackFallbackHands: [HandTrack, HandTrack] | null =
+      nonEmptyTracks.length === 2 &&
+      !inferExplicitHandFromName(nonEmptyTracks[0]!.name || '') &&
+      !inferExplicitHandFromName(nonEmptyTracks[1]!.name || '')
+        ? avgMidis[0]! <= avgMidis[1]!
+          ? ['left', 'right']
+          : ['right', 'left']
+        : null
+
+    nonEmptyTracks.forEach((track, idx) => {
+      const hand =
+        twoTrackFallbackHands?.[idx] ??
+        inferHandFromTrack(track.name || '', avgMidis[idx]!, idx, nonEmptyTracks.length)
+
+      tracks.push({
+        index: idx,
+        name: track.name || (hand === 'left' ? 'Mão Esquerda' : 'Mão Direita'),
+        hand,
+        noteCount: track.notes.length,
+        enabled: true,
+      })
+
+      track.notes.forEach((n, noteIdx) => {
+        notes.push({
+          id: `${idx}-${noteIdx}-${n.midi}-${Math.round(n.time * 1000)}`,
+          midi: n.midi,
+          time: n.time,
+          duration: Math.max(0.08, n.duration),
+          velocity: Math.round(n.velocity * 127),
+          trackIndex: idx,
+          hand,
+        })
       })
     })
-  })
+  }
 
   notes.sort((a, b) => a.time - b.time || a.midi - b.midi)
 

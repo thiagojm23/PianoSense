@@ -1,7 +1,8 @@
 import { onBeforeUnmount, shallowRef, watch, type Ref } from 'vue'
-import { createDefaultMacroConfig } from '../engine/MacroEngine'
+import { createDefaultMacroConfig, normalizeCustomCtrl } from '../engine/MacroEngine'
 import { PlaybackController } from '../engine/PlaybackController'
 import type {
+  CustomCtrlShortcut,
   HandTrack,
   MacroActionId,
   MacroConfig,
@@ -20,7 +21,9 @@ function loadSavedMacroConfig(): MacroConfig {
   if (!saved) return defaults
   return {
     modifierMode:
-      saved.modifierMode === 'sustain_double_tap' ? 'sustain_double_tap' : 'keys_a0_as0',
+      saved.modifierMode === 'sustain_double_tap' || saved.modifierMode === 'custom'
+        ? saved.modifierMode
+        : 'keys_a0_as0',
     conflictGuardEnabled:
       typeof saved.conflictGuardEnabled === 'boolean'
         ? saved.conflictGuardEnabled
@@ -33,6 +36,9 @@ function loadSavedMacroConfig(): MacroConfig {
       typeof saved.firstTapMaxMs === 'number'
         ? Math.max(100, Math.min(800, saved.firstTapMaxMs))
         : defaults.firstTapMaxMs,
+    customCtrl: saved.customCtrl
+      ? normalizeCustomCtrl(saved.customCtrl)
+      : defaults.customCtrl,
     bindings: {
       ...defaults.bindings,
       ...(saved.bindings ?? {}),
@@ -74,7 +80,8 @@ export function usePianoEngine(theme: Ref<ThemeMode>) {
     ctrlConflictBlocked: false,
     macroConfig: initialConfig,
     midiLearnActionId: null,
-    toast: null,
+    ctrlLearnActive: false,
+    ctrlLearnPreview: { requireSustain: false, midis: [] },
   })
 
   const controller = new PlaybackController(
@@ -118,6 +125,9 @@ export function usePianoEngine(theme: Ref<ThemeMode>) {
       cb: (actionId: MacroActionId, midi: number) => void,
     ) => controller.startMidiLearn(actionId, cb),
     cancelMidiLearn: () => controller.cancelMidiLearn(),
+    startCtrlLearn: (cb: (shortcut: CustomCtrlShortcut) => void) => controller.startCtrlLearn(cb),
+    commitCtrlLearn: () => controller.commitCtrlLearn(),
+    cancelCtrlLearn: () => controller.cancelCtrlLearn(),
     hitTestKey: (clientX: number, clientY: number) => controller.hitTestKey(clientX, clientY),
     simulateNoteOn: (midi: number, velocity?: number) => controller.simulateNoteOn(midi, velocity),
     simulateNoteOff: (midi: number) => controller.simulateNoteOff(midi),
